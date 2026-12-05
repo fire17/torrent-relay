@@ -134,4 +134,3 @@ export function createRelay(cfg = loadConfig()) {
 }
 
 
-if (import.meta.url === `file://${process.argv[1]}`) createRelay().listen();

@@ -16,6 +16,22 @@ A small **Wisp** relay server for Node (MIT). It lets a browser VM (for example 
 
 Put it behind any HTTPS front (cloudflared, Caddy, nginx) so browsers can use `wss://`.
 
+## Desktop app (standalone, no Node needed)
+
+Download the archive for your computer from the **Releases** page, unpack it, and run:
+
+    ./torrent-relay              # macOS / Linux  (Windows: torrent-relay.exe)
+    ./torrent-relay --tunnel     # also open a temporary public URL and print a phone pairing link
+
+With `--tunnel` it prints two lines you can use from the phone:
+
+    PUBLIC  wss://<random>.trycloudflare.com/wisp
+    PAIR    https://pwa.akeyo.io/?linux=1&relay=wisps%3A%2F%2F<random>.trycloudflare.com%2Fwisp
+
+Open the PAIR link on the phone: the browser Linux then uses this computer's internet. The archives include the
+`cloudflared` binary (Apache-2.0) for `--tunnel`. macOS builds are ad-hoc signed, not notarized (right-click → Open the
+first time); the Windows build is unsigned (SmartScreen may warn). Built in CI from this repo with Node 24 (SEA).
+
 ## Switches (all OFF by default)
 
 By default the relay has **no limits**: any origin, no key, every destination, full speed.

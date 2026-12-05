@@ -31,7 +31,7 @@ jobs:
         run: node test/switches.mjs
       - name: Start relay (defaults = no protections)
         run: |
-          RELAY_LOG=debug PORT=8080 nohup node src/server.js > relay.log 2>&1 &
+          RELAY_LOG=debug PORT=8080 nohup node src/cli.js > relay.log 2>&1 &
           for _ in $(seq 1 30); do curl -fs http://127.0.0.1:8080/health && break; sleep 0.5; done
           echo
       - name: Proof via localhost (TCP example.com:80 + UDP DHT ping)

@@ -1,0 +1,130 @@
+name: desktop
+# Standalone desktop relay binaries (Node SEA): linux-x64, darwin-arm64, darwin-x64, win-x64.
+# Each is built on its own OS, then PROVEN on that OS: start the binary, connect as a Wisp client,
+# TCP example.com:80 → HTTP 200 and UDP DHT ping → KRPC reply. On a v* tag, all four go to a GitHub Release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  NODE_VERSION: 24.22.3
+  ESBUILD_VERSION: 0.28.2
+  POSTJECT_VERSION: 1.0.0-alpha.6
+  CLOUDFLARED_VERSION: 2026.11.0
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64,    os: ubuntu-24.04, node_archive: node-v24.22.3-linux-x64.tar.xz,   node_sha: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb, cf: cloudflared-linux-amd64,       cf_sha: 51f7c68b57ed7269164075d7e789efce5b59355982f06392deeb037d982a51fd, exe: torrent-relay }
+          - { target: darwin-arm64, os: macos-15,     node_archive: node-v24.22.3-darwin-arm64.tar.gz, node_sha: ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd, cf: cloudflared-darwin-arm64.tgz,  cf_sha: 97e24268d9704a570fab276293028f3580ae2c7d5d2678621a4809e90f776a5e, exe: torrent-relay }
+          - { target: darwin-x64,   os: macos-15-intel, node_archive: node-v24.22.3-darwin-x64.tar.gz, node_sha: 977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7, cf: cloudflared-darwin-amd64.tgz, cf_sha: be6be8d4aa0c3ff66917e265002fc9f702d42eae877edf495143f5b874c424af, exe: torrent-relay }
+          - { target: win-x64,      os: windows-2025, node_archive: node-v24.22.3-win-x64.zip,        node_sha: e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f, cf: cloudflared-windows-amd64.exe, cf_sha: d5c1d82031da6253dcdcff64c944cd0fe063016edeb2e4fd088075fc9bd52d0a, exe: torrent-relay.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install deps (lockfile) + build tools (pinned)
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund "esbuild@${ESBUILD_VERSION}" "postject@${POSTJECT_VERSION}"
+          # esbuild ships its platform binary as an optional dep; install scripts are skipped, so fetch it explicitly
+          node node_modules/esbuild/install.js
+      - name: Bundle (esbuild → one CommonJS file)
+        run: |
+          npx esbuild src/cli.js --bundle --platform=node --target=node24 --format=cjs --outfile=dist/relay.cjs \
+            --log-level=warning --legal-comments=eof
+          node dist/relay.cjs --version
+      - name: Official Node binary (pinned, sha256-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "nd.${{ matrix.node_archive }}" "https://nodejs.org/dist/v${NODE_VERSION}/${{ matrix.node_archive }}"
+          if command -v sha256sum >/dev/null; then SUM=sha256sum; else SUM="shasum -a 256"; fi
+          echo "${{ matrix.node_sha }}  nd.${{ matrix.node_archive }}" | $SUM -c -
+          mkdir -p nd && case "${{ matrix.node_archive }}" in
+            *.zip) unzip -q "nd.${{ matrix.node_archive }}" -d nd; cp nd/*/node.exe "dist/${{ matrix.exe }}" ;;
+            *.tar.xz) tar -xJf "nd.${{ matrix.node_archive }}" -C nd; cp nd/*/bin/node "dist/${{ matrix.exe }}" ;;
+            *) tar -xzf "nd.${{ matrix.node_archive }}" -C nd; cp nd/*/bin/node "dist/${{ matrix.exe }}" ;;
+          esac
+          chmod +w "dist/${{ matrix.exe }}"
+      - name: Make SEA blob + inject
+        run: |
+          set -euo pipefail
+          printf '{"main":"dist/relay.cjs","output":"dist/sea.blob","disableExperimentalSEAWarning":true,"useCodeCache":false}' > sea-config.json
+          node --experimental-sea-config sea-config.json
+          OUT="dist/${{ matrix.exe }}"
+          case "${{ matrix.target }}" in
+            darwin-*)
+              codesign --remove-signature "$OUT"
+              npx postject "$OUT" NODE_SEA_BLOB dist/sea.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 --macho-segment-name NODE_SEA
+              codesign --sign - "$OUT" ;;   # ad-hoc signature (not notarized)
+            *)
+              npx postject "$OUT" NODE_SEA_BLOB dist/sea.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 ;;
+          esac
+          "./$OUT" --version
+          ls -l "$OUT"
+      - name: Prove the binary (TCP + UDP through it)
+        run: |
+          set -euo pipefail
+          "./dist/${{ matrix.exe }}" --port 8090 > bin.log 2>&1 &
+          for _ in $(seq 1 40); do curl -fs http://127.0.0.1:8090/health >/dev/null && break; sleep 0.5; done
+          head -2 bin.log
+          node test/e2e.mjs ws://127.0.0.1:8090/wisp | tee proof.txt
+          kill %1 2>/dev/null || true
+      - name: cloudflared for this platform (pinned, sha256-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "cf.dl" "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${{ matrix.cf }}"
+          if command -v sha256sum >/dev/null; then SUM=sha256sum; else SUM="shasum -a 256"; fi
+          echo "${{ matrix.cf_sha }}  cf.dl" | $SUM -c -
+          case "${{ matrix.cf }}" in
+            *.tgz) tar -xzf cf.dl -C dist ;;
+            *.exe) cp cf.dl dist/cloudflared.exe ;;
+            *) cp cf.dl dist/cloudflared && chmod +x dist/cloudflared ;;
+          esac
+      - name: Package (binary + cloudflared + README + LICENSE)
+        run: |
+          set -euo pipefail
+          P="torrent-relay-${{ matrix.target }}"; mkdir -p "pkg/$P"
+          cp "dist/${{ matrix.exe }}" README.md LICENSE "pkg/$P/"
+          cp dist/cloudflared* "pkg/$P/" 2>/dev/null || true
+          cd pkg
+          if [ "${{ matrix.target }}" = win-x64 ]; then 7z a -bd "$P.zip" "$P" > /dev/null; else tar -czf "$P.tar.gz" "$P"; fi
+          ls -l
+          { echo "### ${{ matrix.target }}"; echo '```'; cat ../proof.txt; echo "binary size: $(wc -c < "../dist/${{ matrix.exe }}" | tr -d ' ') bytes"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: torrent-relay-${{ matrix.target }}
+          path: pkg/torrent-relay-${{ matrix.target }}.*
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # only to create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create release with all four binaries + checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out && sha256sum torrent-relay-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+          gh release create "${GITHUB_REF_NAME}" torrent-relay-* SHA256SUMS.txt -R "${{ github.repository }}" \
+            --title "torrent-relay ${GITHUB_REF_NAME}" \
+            --notes "Desktop relay binaries (Node ${NODE_VERSION} SEA). Each was started and proven in CI on its OS (TCP example.com → 200, UDP DHT ping → reply). macOS builds are ad-hoc signed, not notarized (right-click → Open the first time). Windows build is unsigned (SmartScreen may warn). Bundles cloudflared ${CLOUDFLARED_VERSION} (Apache-2.0) for the optional --tunnel."
