@@ -1,0 +1,42 @@
+name: baton-proof
+# Separate job: read the live URL from baton.json (as a page would) and prove TCP + UDP through it.
+# Also counts as "a browser connected" for the baton's presence logic while it runs.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Read baton.json (raw.githubusercontent.com, like a page would)
+        id: baton
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 40); do
+            J=$(curl -fsS -H 'Cache-Control: no-cache' "https://raw.githubusercontent.com/${{ github.repository }}/baton/baton.json?t=$(date +%s)" || true)
+            URL=$(echo "$J" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j.url||"")}catch{}})')
+            [ -n "$URL" ] && break; sleep 15
+          done
+          [ -n "${URL:-}" ] || { echo "no live baton in baton.json"; exit 1; }
+          echo "baton.json: $J"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          CORS=$(curl -sSI "https://raw.githubusercontent.com/${{ github.repository }}/baton/baton.json" | grep -i '^access-control-allow-origin' || true)
+          echo "raw CORS header: ${CORS:-<none>}"
+      - name: Latency to the live baton
+        run: |
+          H="https://$(echo '${{ steps.baton.outputs.url }}' | cut -d/ -f3)/health"
+          for _ in 1 2 3 4 5; do curl -s -o /dev/null -w '%{time_total}\n' "$H"; done | sort -n | tee rtt.txt
+          curl -s "$H"; echo
+      - name: Proof through the live baton (TCP + UDP)
+        run: node test/e2e.mjs '${{ steps.baton.outputs.url }}' | tee proof.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## baton proof"; echo '```'; cat proof.txt 2>/dev/null; echo "health RTT (s): $(tr '\n' ' ' < rtt.txt 2>/dev/null)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

@@ -50,4 +50,26 @@ from **your** IP address (torrents, scans, anything). Turn on at least `RELAY_KE
   first on localhost and then through a temporary cloudflared quick tunnel (pinned 2026.11.0, sha256-checked).
   It also checks that each switch refuses when on. The job then exits; it does not host the relay.
 
+## Baton on GitHub Actions (`.github/workflows/baton.yml`)
+
+A presence-driven relay host. Started on demand; serves while browsers are connected; stops when idle.
+
+- **Start:** `gh workflow run baton.yml` (or the Actions tab → baton → Run workflow). Inputs `idle_min` / `max_min` override
+  the repo variables for one run.
+- **Discovery:** the live `wss://…/wisp` URL is written to `baton.json` on the `baton` branch:
+  `https://raw.githubusercontent.com/<owner>/<repo>/baton/baton.json` → `{url, started, expires, version, idleMin, run}`.
+  On exit it is replaced by `{url: null, stopped, run}`.
+- **Stops when:** no WebSocket has been connected for `BATON_IDLE_MIN` minutes (repo variable, default 10), or after
+  `BATON_MAX_MIN` minutes (default 300; GitHub's hard job limit is 6 h).
+- **Always-on (OFF):** set repo variable `BATON_MODE=always` to also start on a cron and re-start via a `workflow_run`
+  chain with `baton-tick.yml`. Best-effort: GitHub may throttle long chains.
+- **Protections:** the same opt-in switches as above, read from repo variables (`RELAY_ORIGINS`, `RELAY_BLOCK_PRIVATE`,
+  `RELAY_BLOCK_PORTS`, `RELAY_MAX_STREAMS`, `RELAY_MAX_MB`, `RELAY_RATE_LIMIT_KBPS`, `RELAY_IDLE_TIMEOUT_S`) and the
+  repo secret `RELAY_KEY`. All unset = no protections.
+- `baton-proof.yml`: reads `baton.json` and proves TCP + UDP through the live URL.
+
+**Account risk (read this):** GitHub's terms for Actions say hosted runners should not be used for activity unrelated to
+building/testing the repository's software, or as part of a serverless/production service. Running a public relay here can
+lead GitHub to disable the repository or restrict the account. The owner chose to run it knowingly.
+
 License: MIT

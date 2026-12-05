@@ -1,0 +1,119 @@
+name: baton
+# Presence-driven relay: started on demand (workflow_dispatch), stays up while browsers are connected,
+# stops when idle for BATON_IDLE_MIN minutes or after BATON_MAX_MIN minutes. Publishes the live URL to
+# baton.json on the `baton` branch (raw.githubusercontent.com, CORS *) and clears it on exit.
+# Always-on mode (cron + mutual workflow_run with baton-tick.yml) exists but is OFF unless the repo
+# variable BATON_MODE is set to "always".
+on:
+  workflow_dispatch:
+    inputs:
+      idle_min:
+        description: 'Stop after this many idle minutes (empty = repo variable BATON_IDLE_MIN, default 10)'
+        required: false
+      max_min:
+        description: 'Stop after this many minutes at most (empty = repo variable BATON_MAX_MIN, default 300)'
+        required: false
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_run:
+    workflows: [baton-tick]
+    types: [completed]
+permissions:
+  contents: read
+concurrency:
+  group: baton
+  cancel-in-progress: false
+env:
+  CLOUDFLARED_VERSION: 2026.11.0
+  CLOUDFLARED_SHA256: 51f7c68b57ed7269164075d7e789efce5b59355982f06392deeb037d982a51fd
+jobs:
+  baton:
+    # Dispatch always runs. Cron / chain runs only when BATON_MODE == 'always'.
+    if: github.event_name == 'workflow_dispatch' || vars.BATON_MODE == 'always'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write   # only to publish / clear baton.json on the `baton` branch
+    env:
+      IDLE_MIN: ${{ inputs.idle_min || vars.BATON_IDLE_MIN || '10' }}
+      MAX_MIN: ${{ inputs.max_min || vars.BATON_MAX_MIN || '300' }}
+      # Optional protections: all OFF unless the matching repo variable / secret is set (see README).
+      RELAY_KEY: ${{ secrets.RELAY_KEY }}
+      RELAY_ORIGINS: ${{ vars.RELAY_ORIGINS }}
+      RELAY_BLOCK_PRIVATE: ${{ vars.RELAY_BLOCK_PRIVATE }}
+      RELAY_BLOCK_PORTS: ${{ vars.RELAY_BLOCK_PORTS }}
+      RELAY_MAX_STREAMS: ${{ vars.RELAY_MAX_STREAMS }}
+      RELAY_MAX_MB: ${{ vars.RELAY_MAX_MB }}
+      RELAY_RATE_LIMIT_KBPS: ${{ vars.RELAY_RATE_LIMIT_KBPS }}
+      RELAY_IDLE_TIMEOUT_S: ${{ vars.RELAY_IDLE_TIMEOUT_S }}
+      RELAY_TRUST_PROXY: 'true'
+      RELAY_LOG: info
+      PORT: '8080'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install (lockfile, integrity-checked)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Fetch cloudflared (pinned, sha256-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
+          echo "${CLOUDFLARED_SHA256}  cloudflared" | sha256sum -c -
+          chmod +x cloudflared
+      - name: Start relay (presence-driven)
+        run: |
+          STATUS_FILE="$RUNNER_TEMP/status.json" nohup node src/baton.js > relay.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/relay.pid"
+          for _ in $(seq 1 30); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 0.5; done
+          head -3 relay.log
+      - name: Quick tunnel + self-check
+        id: tunnel
+        run: |
+          set -euo pipefail
+          nohup ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080 > cf.log 2>&1 &
+          for _ in $(seq 1 60); do
+            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cf.log | head -1 || true)
+            [ -n "$URL" ] && break; sleep 1
+          done
+          [ -n "${URL:-}" ] || { cat cf.log; exit 1; }
+          ok=0
+          for _ in $(seq 1 45); do curl -fs "$URL/health" >/dev/null && { ok=1; break; }; sleep 2; done
+          [ "$ok" = 1 ] || { echo "tunnel never became healthy"; cat cf.log; exit 1; }
+          WSS="wss://${URL#https://}/wisp"
+          echo "wss=$WSS" >> "$GITHUB_OUTPUT"
+          echo "live: $WSS"
+      - name: Publish baton.json
+        run: |
+          set -euo pipefail
+          STARTED=$(date -u +%FT%TZ)
+          EXPIRES=$(date -u -d "+${MAX_MIN} minutes" +%FT%TZ)
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p "$RUNNER_TEMP/b" && cd "$RUNNER_TEMP/b"
+          git init -q && git config user.name torrent-relay && git config user.email torrent-relay@users.noreply.github.com
+          printf '{"url":"%s","started":"%s","expires":"%s","version":"%s","idleMin":%s,"run":"%s"}\n' \
+            '${{ steps.tunnel.outputs.wss }}' "$STARTED" "$EXPIRES" "$VERSION" "$IDLE_MIN" \
+            "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > baton.json
+          cat baton.json
+          git add baton.json && git commit -qm "baton: live (run ${{ github.run_id }})"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:baton
+      - name: Serve until idle / max time
+        run: |
+          PID=$(cat "$RUNNER_TEMP/relay.pid")
+          while kill -0 "$PID" 2>/dev/null; do
+            sleep 60
+            [ -f "$RUNNER_TEMP/status.json" ] && echo "$(date -u +%T) $(cat "$RUNNER_TEMP/status.json")"
+          done
+          tail -n 5 relay.log
+      - name: Clear baton.json
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/c" && cd "$RUNNER_TEMP/c"
+          git init -q && git config user.name torrent-relay && git config user.email torrent-relay@users.noreply.github.com
+          printf '{"url":null,"stopped":"%s","run":"%s"}\n' "$(date -u +%FT%TZ)" \
+            "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > baton.json
+          git add baton.json && git commit -qm "baton: cleared (run ${{ github.run_id }})"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:baton

@@ -1,0 +1,16 @@
+name: baton-tick
+# Partner of baton.yml for the OPTIONAL always-on chain (GitHub rejects a workflow listening to itself).
+# Does nothing unless the repo variable BATON_MODE is "always". Chaining is best-effort (GitHub may throttle it).
+on:
+  workflow_run:
+    workflows: [baton]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  tick:
+    if: vars.BATON_MODE == 'always'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "baton finished (${{ github.event.workflow_run.conclusion }}); completing so baton.yml restarts"
