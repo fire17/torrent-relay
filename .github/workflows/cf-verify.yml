@@ -1,0 +1,28 @@
+name: cf-verify
+# One-off: explain the macOS cloudflared checksum mismatch. Compares the release-notes sha256 against
+# (a) the downloaded .tgz and (b) the binary inside it, for both darwin archives. Read-only, no outputs kept.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          set -u
+          V=2026.11.0
+          declare -A NOTES=( [cloudflared-darwin-arm64.tgz]=97e24268d9704a570fab276293028f3580ae2c7d5d2678621a4809e90f776a5e [cloudflared-darwin-amd64.tgz]=be6be8d4aa0c3ff66917e265002fc9f702d42eae877edf495143f5b874c424af )
+          declare -A API=( [cloudflared-darwin-arm64.tgz]=8c2f90277ef06a6080bb40b964d33f09f1188102f8798f2e344174b6cf41accf [cloudflared-darwin-amd64.tgz]=8a59d51120cebbe902f0a8d6e1b7a7fd4f9a5bb4dcb3e0f05872483e75e7db6b )
+          for a in cloudflared-darwin-arm64.tgz cloudflared-darwin-amd64.tgz; do
+            curl -fsSL -o "$a" "https://github.com/cloudflare/cloudflared/releases/download/$V/$a"
+            T=$(sha256sum "$a" | cut -d' ' -f1)
+            mkdir -p "x-$a" && tar -xzf "$a" -C "x-$a"
+            B=$(sha256sum "x-$a/cloudflared" | cut -d' ' -f1)
+            echo "== $a"
+            echo "  tgz sha256      $T   (matches API digest: $([ "$T" = "${API[$a]}" ] && echo yes || echo NO))"
+            echo "  inner binary    $B   (matches release-notes: $([ "$B" = "${NOTES[$a]}" ] && echo YES || echo no))"
+            echo "  release-notes   ${NOTES[$a]}"
+            tar -tvzf "$a" | head -3
+          done
