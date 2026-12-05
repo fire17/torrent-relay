@@ -1,0 +1,48 @@
+name: pwa-proof
+# End-to-end proof of the PWA using the live baton: needs a running baton (start baton.yml first).
+# Opens the live site in headless Chromium, lets the page find the baton via baton.json, and checks
+# networking from inside the in-browser Linux (network check button, wget, apk update).
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: 'Site URL'
+        default: 'https://pwa.akeyo.io/'
+permissions:
+  contents: read
+env:
+  PLAYWRIGHT_VERSION: 1.65.2
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wait for a live baton
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 40); do
+            U=$(curl -fsS "https://raw.githubusercontent.com/${{ github.repository }}/baton/baton.json?t=$(date +%s)" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("url") or "")' || true)
+            [ -n "$U" ] && break; sleep 15
+          done
+          [ -n "${U:-}" ] || { echo "no live baton"; exit 1; }
+          echo "baton: $U"
+      - name: Install Playwright (pinned) + Chromium
+        run: |
+          python -m pip install --quiet "playwright==${PLAYWRIGHT_VERSION}"
+          python -m playwright install --with-deps chromium > /dev/null
+      - name: Live PWA proof
+        run: python test/pwa-e2e.py '${{ inputs.site }}' | tee pwa.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pwa-e2e-screenshot
+          path: pwa-e2e.png
+          retention-days: 3
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## PWA end-to-end through the live baton"; echo '```'; cat pwa.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
