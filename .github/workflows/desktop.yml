@@ -21,8 +21,8 @@ jobs:
       matrix:
         include:
           - { target: linux-x64,    os: ubuntu-24.04, node_archive: node-v24.22.3-linux-x64.tar.xz,   node_sha: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb, cf: cloudflared-linux-amd64,       cf_sha: 51f7c68b57ed7269164075d7e789efce5b59355982f06392deeb037d982a51fd, exe: torrent-relay }
-          - { target: darwin-arm64, os: macos-15,     node_archive: node-v24.22.3-darwin-arm64.tar.gz, node_sha: ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd, cf: cloudflared-darwin-arm64.tgz,  cf_sha: 97e24268d9704a570fab276293028f3580ae2c7d5d2678621a4809e90f776a5e, exe: torrent-relay }
-          - { target: darwin-x64,   os: macos-15-intel, node_archive: node-v24.22.3-darwin-x64.tar.gz, node_sha: 977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7, cf: cloudflared-darwin-amd64.tgz, cf_sha: be6be8d4aa0c3ff66917e265002fc9f702d42eae877edf495143f5b874c424af, exe: torrent-relay }
+          - { target: darwin-arm64, os: macos-15,     node_archive: node-v24.22.3-darwin-arm64.tar.gz, node_sha: ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd, cf: cloudflared-darwin-arm64.tgz,  cf_sha: 8c2f90277ef06a6080bb40b964d33f09f1188102f8798f2e344174b6cf41accf, cf_bin_sha: 97e24268d9704a570fab276293028f3580ae2c7d5d2678621a4809e90f776a5e, exe: torrent-relay }
+          - { target: darwin-x64,   os: macos-15-intel, node_archive: node-v24.22.3-darwin-x64.tar.gz, node_sha: 977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7, cf: cloudflared-darwin-amd64.tgz, cf_sha: 8a59d51120cebbe902f0a8d6e1b7a7fd4f9a5bb4dcb3e0f05872483e75e7db6b, cf_bin_sha: be6be8d4aa0c3ff66917e265002fc9f702d42eae877edf495143f5b874c424af, exe: torrent-relay }
           - { target: win-x64,      os: windows-2025, node_archive: node-v24.22.3-win-x64.zip,        node_sha: e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f, cf: cloudflared-windows-amd64.exe, cf_sha: d5c1d82031da6253dcdcff64c944cd0fe063016edeb2e4fd088075fc9bd52d0a, exe: torrent-relay.exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -88,7 +88,10 @@ jobs:
           if command -v sha256sum >/dev/null; then SUM=sha256sum; else SUM="shasum -a 256"; fi
           echo "${{ matrix.cf_sha }}  cf.dl" | $SUM -c -
           case "${{ matrix.cf }}" in
-            *.tgz) tar -xzf cf.dl -C dist ;;
+            *.tgz)
+              # For macOS, cf_sha is the archive (GitHub asset digest); the release notes list the inner binary's hash.
+              tar -xzf cf.dl -C dist
+              echo "${{ matrix.cf_bin_sha }}  dist/cloudflared" | $SUM -c - ;;
             *.exe) cp cf.dl dist/cloudflared.exe ;;
             *) cp cf.dl dist/cloudflared && chmod +x dist/cloudflared ;;
           esac
