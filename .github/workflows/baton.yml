@@ -69,22 +69,17 @@ jobs:
           echo $! > "$RUNNER_TEMP/relay.pid"
           for _ in $(seq 1 30); do curl -fs http://127.0.0.1:8080/health >/dev/null && break; sleep 0.5; done
           head -3 relay.log
-      - name: Quick tunnel + self-check
+      - name: Quick tunnel + self-check (retries on 429)
         id: tunnel
         run: |
-          set -euo pipefail
-          nohup ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080 > cf.log 2>&1 &
-          for _ in $(seq 1 60); do
-            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cf.log | head -1 || true)
-            [ -n "$URL" ] && break; sleep 1
-          done
-          [ -n "${URL:-}" ] || { cat cf.log; exit 1; }
-          ok=0
-          for _ in $(seq 1 45); do curl -fs "$URL/health" >/dev/null && { ok=1; break; }; sleep 2; done
-          [ "$ok" = 1 ] || { echo "tunnel never became healthy"; cat cf.log; exit 1; }
-          WSS="wss://${URL#https://}/wisp"
-          echo "wss=$WSS" >> "$GITHUB_OUTPUT"
-          echo "live: $WSS"
+          set -uo pipefail
+          URL=$(scripts/quick-tunnel.sh 8080); rc=$?
+          if [ "$rc" != 0 ]; then
+            [ "$rc" = 75 ] && echo "::error::cloudflared quick tunnel rate-limited (HTTP 429) on every retry; no baton this run."
+            cat cf.log; exit 1
+          fi
+          echo "wss=wss://${URL#https://}/wisp" >> "$GITHUB_OUTPUT"
+          echo "live: wss://${URL#https://}/wisp"
       - name: Publish baton.json
         run: |
           set -euo pipefail

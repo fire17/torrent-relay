@@ -14,7 +14,7 @@ const BUFFER = 128; // packets a client may send per TCP stream before it must w
 export function createRelay(cfg = loadConfig()) {
   const log = (lvl, ...a) => { if (cfg.log === 'debug' || (cfg.log === 'info' && lvl !== 'debug')) console.log(new Date().toISOString(), lvl, ...a); };
   const buckets = new Map();
-  const stats = { sockets: 0, streams: 0, tcp: 0, udp: 0, bytesIn: 0, bytesOut: 0 };
+  const stats = { sockets: 0, streams: 0, tcp: 0, udp: 0, bytesIn: 0, bytesOut: 0, lastActive: 0 }; // lastActive: ms epoch of last socket/stream event
 
   const server = http.createServer((req, res) => {
     if (req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); return res.end(JSON.stringify({ ok: true, ...stats })); }
@@ -33,7 +33,7 @@ export function createRelay(cfg = loadConfig()) {
   });
 
   function serve(ws, ip) {
-    stats.sockets++;
+    stats.sockets++; stats.lastActive = Date.now();
     const streams = new Map();
     const budget = cfg.maxBytes ? new W.ByteBudget(cfg.maxBytes) : null;
     let bucket = null;
@@ -106,6 +106,7 @@ export function createRelay(cfg = loadConfig()) {
     }
 
     ws.on('message', async (raw, isBinary) => {
+      stats.lastActive = Date.now();
       if (!isBinary) return;
       let p; try { p = W.parse(raw); } catch { return; }
       if (p.type === W.T.CONNECT) return open(p);
@@ -121,7 +122,7 @@ export function createRelay(cfg = loadConfig()) {
         end(p.id, W.R.VOLUNTARY, false);
       }
     });
-    ws.on('close', () => { stats.sockets--; for (const id of [...streams.keys()]) end(id, W.R.VOLUNTARY, false); });
+    ws.on('close', () => { stats.sockets--; stats.lastActive = Date.now(); for (const id of [...streams.keys()]) end(id, W.R.VOLUNTARY, false); });
     ws.on('error', () => {});
   }
 

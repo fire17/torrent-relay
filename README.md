@@ -68,6 +68,12 @@ A presence-driven relay host. Started on demand; serves while browsers are conne
   repo secret `RELAY_KEY`. All unset = no protections.
 - `baton-proof.yml`: reads `baton.json` and proves TCP + UDP through the live URL.
 
+**Tunnel reliability:** the baton uses a cloudflared *quick tunnel* (trycloudflare.com, no account). Quick tunnels have
+no uptime guarantee, and creating them is rate-limited (seen: HTTP 429 "Tunnelstore request failed" from GitHub's shared
+runner IPs when several were created within minutes). `scripts/quick-tunnel.sh` retries with backoff (10/20/40/60/90 s).
+Robust upgrades: a **named tunnel** (needs a Cloudflare account + a tunnel token as a repo secret), or running this same
+server as a **desktop relay** on your own machine.
+
 **Account risk (read this):** GitHub's terms for Actions say hosted runners should not be used for activity unrelated to
 building/testing the repository's software, or as part of a serverless/production service. Running a public relay here can
 lead GitHub to disable the repository or restrict the account. The owner chose to run it knowingly.

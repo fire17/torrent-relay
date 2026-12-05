@@ -42,22 +42,22 @@ jobs:
           curl -fsSL -o cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
           echo "${CLOUDFLARED_SHA256}  cloudflared" | sha256sum -c -
           chmod +x cloudflared && ./cloudflared --version
-      - name: Quick tunnel (temporary, test only)
+      - name: Quick tunnel (temporary, test only; retries on 429)
         id: tunnel
         run: |
-          set -euo pipefail
-          nohup ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080 > cf.log 2>&1 &
-          for _ in $(seq 1 60); do
-            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cf.log | head -1 || true)
-            [ -n "$URL" ] && break; sleep 1
-          done
-          [ -n "${URL:-}" ] || { cat cf.log; exit 1; }
+          set -uo pipefail
+          URL=$(scripts/quick-tunnel.sh 8080); rc=$?
+          if [ "$rc" = 75 ]; then
+            echo "::warning::cloudflared quick tunnel rate-limited (HTTP 429) on every retry; tunnel proof skipped. The localhost proof above is the gate."
+            echo "skipped=rate-limited" >> "$GITHUB_OUTPUT"; echo "tunnel proof: skipped (rate-limited)" > tunnel.txt; exit 0
+          fi
+          [ "$rc" = 0 ] || { cat cf.log; exit 1; }
           echo "url=$URL" >> "$GITHUB_OUTPUT"
-          for _ in $(seq 1 45); do curl -fs "$URL/health" >/dev/null && break; sleep 2; done
           echo "tunnel: $URL"
           for _ in 1 2 3 4 5; do curl -s -o /dev/null -w '%{time_total}\n' "$URL/health"; done | sort -n | tee rtt.txt
       - name: Proof via tunnel (TCP + UDP over wss://)
-        run: node test/e2e.mjs "$(echo '${{ steps.tunnel.outputs.url }}' | sed 's#^https#wss#')/wisp" | tee tunnel.txt
+        if: steps.tunnel.outputs.url != ''
+        run: node test/e2e.mjs "wss://$(echo '${{ steps.tunnel.outputs.url }}' | cut -d/ -f3)/wisp" | tee tunnel.txt
       - name: Summary
         if: always()
         run: |

@@ -16,8 +16,11 @@ let lastBusy = Date.now(), peak = 0;
 
 const tick = () => {
   const s = relay.stats, now = Date.now();
+  // Busy = a socket is open now, OR any socket/stream event happened since the last tick (short connections that
+  // open and close between 15 s ticks used to be missed, so idle was counted from relay start).
   if (s.sockets > 0) lastBusy = now;
-  peak = Math.max(peak, s.sockets);
+  if (s.lastActive > lastBusy) lastBusy = s.lastActive;
+  peak = Math.max(peak, s.sockets, s.lastActive > t0 && peak === 0 ? 1 : 0);
   const idleFor = now - lastBusy, upFor = now - t0;
   const status = { port, protections: describe(cfg), sockets: s.sockets, peakSockets: peak, streams: s.streams, tcp: s.tcp, udp: s.udp,
     upMin: +(upFor / 60000).toFixed(1), idleMin: +(idleFor / 60000).toFixed(1), idleLimitMin: IDLE_MS / 60000, maxMin: MAX_MS / 60000 };
