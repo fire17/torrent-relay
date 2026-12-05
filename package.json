@@ -1,0 +1,15 @@
+{
+  "name": "torrent-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Wisp v1 relay (TCP + UDP) for browser VMs like v86. Every protection is an opt-in switch.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/unit.test.mjs"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": { "ws": "8.23.0" }
+}

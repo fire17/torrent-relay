@@ -1,0 +1,71 @@
+name: test
+# Bounded software test only: starts the relay on the runner for a few minutes, proves TCP + UDP through it
+# (directly and through a temporary cloudflared quick tunnel), then exits. It does not serve anyone.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CLOUDFLARED_VERSION: 2026.11.0
+  CLOUDFLARED_SHA256: 51f7c68b57ed7269164075d7e789efce5b59355982f06392deeb037d982a51fd
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install (lockfile, integrity-checked)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Unit tests
+        run: npm test
+      - name: Switches refuse when ON, defaults allow
+        run: node test/switches.mjs
+      - name: Start relay (defaults = no protections)
+        run: |
+          RELAY_LOG=debug PORT=8080 nohup node src/server.js > relay.log 2>&1 &
+          for _ in $(seq 1 30); do curl -fs http://127.0.0.1:8080/health && break; sleep 0.5; done
+          echo
+      - name: Proof via localhost (TCP example.com:80 + UDP DHT ping)
+        run: node test/e2e.mjs ws://127.0.0.1:8080/wisp | tee local.txt
+      - name: Fetch cloudflared (pinned, sha256-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
+          echo "${CLOUDFLARED_SHA256}  cloudflared" | sha256sum -c -
+          chmod +x cloudflared && ./cloudflared --version
+      - name: Quick tunnel (temporary, test only)
+        id: tunnel
+        run: |
+          set -euo pipefail
+          nohup ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080 > cf.log 2>&1 &
+          for _ in $(seq 1 60); do
+            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cf.log | head -1 || true)
+            [ -n "$URL" ] && break; sleep 1
+          done
+          [ -n "${URL:-}" ] || { cat cf.log; exit 1; }
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          for _ in $(seq 1 45); do curl -fs "$URL/health" >/dev/null && break; sleep 2; done
+          echo "tunnel: $URL"
+          for _ in 1 2 3 4 5; do curl -s -o /dev/null -w '%{time_total}\n' "$URL/health"; done | sort -n | tee rtt.txt
+      - name: Proof via tunnel (TCP + UDP over wss://)
+        run: node test/e2e.mjs "$(echo '${{ steps.tunnel.outputs.url }}' | sed 's#^https#wss#')/wisp" | tee tunnel.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## torrent-relay e2e"
+            echo '```'
+            cat local.txt tunnel.txt 2>/dev/null || true
+            echo "tunnel /health round-trip (s, sorted): $(tr '\n' ' ' < rtt.txt 2>/dev/null)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "--- relay log (tail)"; tail -n 30 relay.log || true
